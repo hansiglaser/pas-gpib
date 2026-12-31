@@ -25,10 +25,11 @@ Type
    *)
   TTCPCommunicator = class(IDeviceCommunicator)
   protected
-    FSocket : TInetSocket;
-    FTimeout : LongInt;
-    FSendNewline : Boolean;
+    FSocket         : TInetSocket;
+    FTimeout        : LongInt;
+    FSendNewline    : Boolean;
     FReceiveNewline : Boolean;
+    FRaiseOnTimeout : Boolean;
   public
     (**
      * Instanciate and open TCP/IP connection
@@ -44,8 +45,9 @@ Type
     Function  Query(St:String):String; virtual;
     Procedure SetTimeout(ATimeout:LongInt);   // in us
     Function  GetTimeout:LongInt;   // in us
-    property  SendNewline : Boolean read FSendNewline write FSendNewline;
+    property  SendNewline    : Boolean read FSendNewline    write FSendNewline;
     property  ReceiveNewline : Boolean read FReceiveNewline write FReceiveNewline;
+    property  RaiseOnTimeout : Boolean read FRaiseOnTimeout write FRaiseOnTimeout;
   End;
 
 Implementation
@@ -56,9 +58,10 @@ Uses Errors, BaseUnix, PasGpibUtils;
 Constructor TTCPCommunicator.Create(AHost: String; APort: Word);
 Begin
   FSocket := TInetSocket.Create(AHost,APort);
-  FTimeout := 1000000; // default to 1000ms, don't set to 100ms, this is not enough!
-  FSendNewline := True;
+  FTimeout        := 1000000; // default to 1000ms, don't set to 100ms, this is not enough!
+  FSendNewline    := True;
   FReceiveNewline := True;
+  FRaiseOnTimeout := True;
 End;
 
 Destructor TTCPCommunicator.Destroy;
@@ -85,20 +88,25 @@ Begin
   repeat
     Len := 0;
     Waiting := SelectRead(FSocket.Handle,FTimeout);
-    if (Waiting = 0) and (FTimeout = 0) then
-      // no problem if timeout = 0
-      break
-    else if (Waiting = 0) and (FTimeout <> 0) then
-      raise Exception.Create('Communication timeout for TCP/IP stream')  // no data -> timeout
+    if Waiting = 0 then
+      Begin
+        if (FTimeout <> 0) and FRaiseOnTimeout then
+          raise Exception.Create('Communication timeout for TCP/IP stream');  // no data -> timeout
+        Break;
+      End
     else if Waiting < 0 then
       raise Exception.Create('Error while reading from TCP/IP stream: '+StrError(FpGetErrno));
     SetLength(Result,Pos-1+1024);
     Len := FSocket.Read(Result[Pos],1024);
-    if FReceiveNewline then
-      if Result[Pos+Len-1] = ^J then Break;
+    if Len < 0 then
+      raise Exception.Create('Error while reading from TCP/IP stream: '+StrError(FpGetErrno));
+    if Len = 0 then
+      Break;
     Pos := Pos + Len;
-  Until Len = 0;
-  SetLength(Result,Pos+Len-1);
+    if (not FReceiveNewline) or (Result[Pos-1] = ^J) then
+      Break;
+  Until False;
+  SetLength(Result,Pos-1);
   //if Pos+Len-1 > 0 then
   //  Begin
   //    WriteLn('Receive: ',Result);

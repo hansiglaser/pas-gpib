@@ -25,9 +25,11 @@ Type
    *)
   TRS232Communicator = class(IDeviceCommunicator)
   private
-    FHandle  : TSerialHandle;
-    FTimeout : LongInt;
-    FNewline : ShortString;
+    FHandle         : TSerialHandle;
+    FTimeout        : LongInt;
+    FNewline        : ShortString;
+    FReceiveNewline : Boolean;
+    FRaiseOnTimeout : Boolean;
   public
     (**
      * Instanciate, open serial device and setup communication parameters
@@ -42,7 +44,9 @@ Type
     Function  Query(St:String):String;
     Procedure SetTimeout(ATimeout:LongInt);   // in us
     Function  GetTimeout : Longint;
-    property  Newline : ShortString read FNewline write FNewline;
+    property  Newline        : ShortString read FNewline        write FNewline;
+    property  ReceiveNewline : Boolean     read FReceiveNewline write FReceiveNewline;
+    property  RaiseOnTimeout : Boolean     read FRaiseOnTimeout write FRaiseOnTimeout;
   End;
 
 
@@ -57,8 +61,10 @@ Begin
   if FHandle < 0 then
     raise Exception.Create('Cannot open serial device '+ADevice+': '+StrError(FpGetErrno));
   SerSetParams(FHandle,BitsPerSec,ByteSize,Parity,StopBits,Flags);
-  FTimeout := 100000; // default to 100ms
-  FNewline := ^J;
+  FTimeout        := 100000; // default to 100ms
+  FNewline        := ^J;
+  FReceiveNewline := True;
+  FRaiseOnTimeout := True;
 End;
 
 Destructor TRS232Communicator.Destroy;
@@ -85,18 +91,25 @@ Begin
   repeat
     Len := 0;
     Waiting := SelectRead(FHandle,FTimeout);
-    if (FTimeout = 0) and (Waiting = 0) then
-      Break   // empty result
-    else if Waiting = 0 then
-      raise Exception.Create('Communication timeout for serial device')  // no data -> timeout
+    if Waiting = 0 then
+      Begin
+        if (FTimeout <> 0) and FRaiseOnTimeout then
+          raise Exception.Create('Communication timeout for serial device');  // no data -> timeout
+        Break;
+      End
     else if Waiting < 0 then
       raise Exception.Create('Error while reading from serial device: '+StrError(FpGetErrno));
     SetLength(Result,Pos-1+1024);
     Len := SerRead(FHandle,Result[Pos],1024);
-    if Result[Pos+Len-1] = ^J then Break;
+    if Len < 0 then
+      raise Exception.Create('Error while reading from serial device: '+StrError(FpGetErrno));
+    if Len = 0 then
+      Break;
     Pos := Pos + Len;
-  Until Len = 0;
-  SetLength(Result,Pos+Len-1);
+    if (not FReceiveNewline) or (Result[Pos-1] = ^J) then
+      Break;
+  Until False;
+  SetLength(Result,Pos-1);
 End;
 
 Function TRS232Communicator.Query(St: String): String;
